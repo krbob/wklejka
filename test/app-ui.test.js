@@ -194,6 +194,19 @@ async function bootApp(options = {}) {
   };
 }
 
+test('relative clip time shows the exact local creation time on hover', async (t) => {
+  const createdAt = new Date(Date.now() - 2 * 86_400_000);
+  const app = await bootApp({
+    clips: [{ id: 'note', type: 'text', content: 'Note', createdAt: createdAt.getTime() }],
+  });
+  t.after(app.close);
+
+  const time = app.document.querySelector('.clip-header time');
+  assert.ok(time);
+  assert.equal(time.textContent, '2 dn. temu');
+  assert.equal(time.getAttribute('title'), createdAt.toLocaleString('pl', { dateStyle: 'long', timeStyle: 'medium' }));
+});
+
 test('clip expiry requires an explicit new deadline', async (t) => {
   const clip = {
     id: 'expiring',
