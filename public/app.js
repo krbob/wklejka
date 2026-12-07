@@ -338,6 +338,7 @@ const i18n = {
 
 const supportedLanguages = Object.keys(i18n);
 const lang = detectLanguage();
+const clipDateFormatter = new Intl.DateTimeFormat(lang, { dateStyle: 'long', timeStyle: 'medium' });
 document.documentElement.lang = lang;
 
 function detectLanguage() {
@@ -1791,9 +1792,11 @@ function createClipElement(clip, boardId = currentBoardId) {
     meta.appendChild(expiry);
   }
   const time = document.createElement('time');
+  const createdAt = new Date(clip.createdAt);
   time.textContent = timeAgo(clip.createdAt);
   time.dataset.ts = clip.createdAt;
-  time.dateTime = new Date(clip.createdAt).toISOString();
+  time.dateTime = createdAt.toISOString();
+  time.title = clipDateFormatter.format(createdAt);
   article.setAttribute('aria-label', `${typeLabel.textContent}, ${time.textContent}`);
 
   header.appendChild(meta);
