@@ -123,6 +123,7 @@ async function bootApp(options = {}) {
     scrollTargets.push({ element: this, options });
   };
 
+  let socket;
   class FakeWebSocket {
     static CONNECTING = 0;
     static OPEN = 1;
@@ -130,6 +131,7 @@ async function bootApp(options = {}) {
     static CLOSED = 3;
 
     constructor() {
+      socket = this;
       this.readyState = FakeWebSocket.CONNECTING;
     }
 
@@ -195,6 +197,7 @@ async function bootApp(options = {}) {
     calls,
     close: () => dom.window.close(),
     document: window.document,
+    receiveMessage: message => socket.onmessage({ data: JSON.stringify(message) }),
     scrollTargets,
     window,
   };
@@ -572,11 +575,20 @@ test('iOS Home Screen downloads share the file itself and preserve its name and 
   }
 });
 
-test('iOS can retry after user activation expires and cancel without opening the file', async (t) => {
+test('iOS preserves an in-flight download and its retry across live clip updates', async (t) => {
+  const download = createDeferred();
   const app = await bootApp({
     iosStandalone: true,
-    clips: [{ id: 'file', type: 'file', fileUrl: '/api/files/doc.pdf', createdAt: 1 }],
-    handleRequest: ({ url }) => url.pathname === '/api/files/doc.pdf' ? new Response('PDF') : null,
+    clips: [
+      { id: 'file', type: 'file', fileUrl: '/api/files/doc.pdf', createdAt: 1 },
+      { id: 'first', type: 'text', content: 'First', createdAt: 2 },
+      { id: 'second', type: 'text', content: 'Second', createdAt: 3 },
+    ],
+    async handleRequest({ url }) {
+      if (url.pathname !== '/api/files/doc.pdf') return null;
+      await download.promise;
+      return new Response('PDF');
+    },
   });
   t.after(app.close);
   const downloads = t.mock.method(app.window.HTMLAnchorElement.prototype, 'click', () => {});
@@ -586,14 +598,22 @@ test('iOS can retry after user activation expires and cancel without opening the
     files.push(data.files[0]);
     throw new DOMException('', files.length === 1 ? 'NotAllowedError' : 'AbortError');
   };
-  const button = /** @type {HTMLButtonElement} */ (app.document.querySelector('.clip-actions button'));
-  button.click();
-  await waitFor(() => button.textContent === 'Zachowaj w Plikach');
-  button.click();
-  await waitFor(() => !button.disabled);
+  const button = () => /** @type {HTMLButtonElement} */ (
+    app.document.querySelector('[data-id="file"] .clip-actions button')
+  );
+  button().click();
+  app.receiveMessage({ type: 'clip-deleted', boardId: 'default', clipId: 'first' });
+  assert.equal(button().disabled, true);
+  assert.equal(button().textContent, 'Pobieranie…');
+  download.resolve();
+  await waitFor(() => button().textContent === 'Zachowaj w Plikach');
+  app.receiveMessage({ type: 'clip-deleted', boardId: 'default', clipId: 'second' });
+  assert.equal(button().textContent, 'Zachowaj w Plikach');
+  button().click();
+  await waitFor(() => !button().disabled);
   assert.equal(files.length, 2);
   assert.equal(files[1], files[0]);
-  assert.equal(button.textContent, 'Pobierz');
+  assert.equal(button().textContent, 'Pobierz');
   assert.equal(app.calls.filter(call => call.url.pathname === '/api/files/doc.pdf').length, 1);
   assert.equal(downloads.mock.callCount(), 0);
   assert.equal(app.document.querySelector('.toast'), null);
