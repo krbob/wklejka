@@ -47,6 +47,7 @@ const appSource = readFileSync(path.join(publicDirectory, 'app.js'), 'utf8');
  *   clips?: TestClip[],
  *   handleRequest?: RequestHandler,
  *   online?: boolean,
+ *   iosStandalone?: boolean,
  * }} BootOptions
  */
 
@@ -91,6 +92,11 @@ async function bootApp(options = {}) {
     url,
   });
   const { window } = dom;
+  if (options.iosStandalone) {
+    Object.defineProperty(window.navigator, 'standalone', { value: true });
+    // Use the same File implementation as the blobs returned by Node's fetch.
+    window.File = File;
+  }
   const calls = [];
   const scrollTargets = [];
 
@@ -529,6 +535,106 @@ test('clip actions stay in the compact action row for every clip type', async (t
       }
     });
   }
+});
+
+test('iOS Home Screen downloads share the file itself and preserve its name and bytes', async (t) => {
+  const app = await bootApp({
+    iosStandalone: true,
+    clips: [
+      { id: 'pdf', type: 'file', originalName: 'Załącznik.pdf', fileUrl: '/api/files/id.pdf', createdAt: 1 },
+      { id: 'png', type: 'image', filename: 'id.png', imageUrl: '/api/images/id.png', createdAt: 2 },
+    ],
+    handleRequest({ url }) {
+      if (url.pathname === '/api/files/id.pdf') return new Response('PDF', { headers: { 'Content-Type': 'application/pdf' } });
+      if (url.pathname === '/api/images/id.png') return new Response('PNG', { headers: { 'Content-Type': 'image/png' } });
+    },
+  });
+  t.after(app.close);
+  const shared = [];
+  app.window.navigator.canShare = data => data.files.length === 1;
+  app.window.navigator.share = async data => { shared.push(data); };
+
+  for (const [id, name, type, content] of [
+    ['pdf', 'Załącznik.pdf', 'application/pdf', 'PDF'],
+    ['png', 'id.png', 'image/png', 'PNG'],
+  ]) {
+    const buttons = app.document.querySelectorAll(`[data-id="${id}"] .clip-actions button`);
+    const button = /** @type {HTMLButtonElement} */ ([...buttons].find(b => b.textContent === 'Pobierz'));
+    button.click();
+    assert.equal(button.disabled, true);
+    await waitFor(() => !button.disabled, 'file sharing');
+    const data = shared.shift();
+    assert.deepEqual(Object.keys(data), ['files']);
+    const [file] = data.files;
+    assert.equal(file.name, name);
+    assert.equal(file.type, type);
+    assert.equal(await file.text(), content);
+  }
+});
+
+test('iOS can retry after user activation expires and cancel without opening the file', async (t) => {
+  const app = await bootApp({
+    iosStandalone: true,
+    clips: [{ id: 'file', type: 'file', fileUrl: '/api/files/doc.pdf', createdAt: 1 }],
+    handleRequest: ({ url }) => url.pathname === '/api/files/doc.pdf' ? new Response('PDF') : null,
+  });
+  t.after(app.close);
+  const downloads = t.mock.method(app.window.HTMLAnchorElement.prototype, 'click', () => {});
+  const files = [];
+  app.window.navigator.canShare = () => true;
+  app.window.navigator.share = async data => {
+    files.push(data.files[0]);
+    throw new DOMException('', files.length === 1 ? 'NotAllowedError' : 'AbortError');
+  };
+  const button = /** @type {HTMLButtonElement} */ (app.document.querySelector('.clip-actions button'));
+  button.click();
+  await waitFor(() => button.textContent === 'Zachowaj w Plikach');
+  button.click();
+  await waitFor(() => !button.disabled);
+  assert.equal(files.length, 2);
+  assert.equal(files[1], files[0]);
+  assert.equal(button.textContent, 'Pobierz');
+  assert.equal(app.calls.filter(call => call.url.pathname === '/api/files/doc.pdf').length, 1);
+  assert.equal(downloads.mock.callCount(), 0);
+  assert.equal(app.document.querySelector('.toast'), null);
+});
+
+test('iOS shows recovery instructions for missing or unshareable downloads without navigating', async (t) => {
+  let status = 404;
+  const app = await bootApp({
+    iosStandalone: true,
+    clips: [{ id: 'file', type: 'file', fileUrl: '/api/files/doc.bin', createdAt: 1 }],
+    handleRequest: ({ url }) => url.pathname === '/api/files/doc.bin' ? new Response('body', { status }) : null,
+  });
+  t.after(app.close);
+  const downloads = t.mock.method(app.window.HTMLAnchorElement.prototype, 'click', () => {});
+  const share = t.mock.fn(async () => {});
+  app.window.navigator.share = share;
+  app.window.navigator.canShare = () => false;
+  const button = /** @type {HTMLButtonElement} */ (app.document.querySelector('.clip-actions button'));
+  button.click();
+  await waitFor(() => !button.disabled);
+  assert.match(app.document.querySelector('#toast-region').textContent, /Nie udało się pobrać/);
+  status = 200;
+  button.click();
+  await waitFor(() => !button.disabled);
+  assert.match(app.document.querySelector('#toast-region').textContent, /Safari/);
+  assert.equal(share.mock.callCount(), 0);
+  assert.equal(downloads.mock.callCount(), 0);
+});
+
+test('ordinary browser downloads still use the original attachment link', async (t) => {
+  const app = await bootApp({
+    clips: [{ id: 'file', type: 'file', originalName: 'Raport.pdf', fileUrl: '/api/files/doc.pdf', createdAt: 1 }],
+  });
+  t.after(app.close);
+  const downloads = t.mock.method(app.window.HTMLAnchorElement.prototype, 'click', () => {});
+  const button = /** @type {HTMLButtonElement} */ (app.document.querySelector('.clip-actions button'));
+  button.click();
+  assert.equal(downloads.mock.callCount(), 1);
+  const link = /** @type {HTMLAnchorElement} */ (downloads.mock.calls[0].this);
+  assert.equal(link.download, 'Raport.pdf');
+  assert.equal(link.pathname, '/api/files/doc.pdf');
 });
 
 test('a locked board still accepts new clips while existing clip actions stay protected', async (t) => {
