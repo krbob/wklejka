@@ -27,6 +27,10 @@ const i18n = {
     text: 'Tekst',
     copy: 'Kopiuj',
     download: 'Pobierz',
+    downloading: 'Pobieranie…',
+    saveToFiles: 'Zachowaj w Plikach',
+    downloadFailed: 'Nie udało się pobrać pliku. Spróbuj ponownie.',
+    saveInSafari: 'Otwórz ten wpis w Safari, aby pobrać plik.',
     delete: 'Usu\u0144',
     copied: 'Skopiowano!',
     copyFailed: 'Nie uda\u0142o si\u0119 skopiowa\u0107',
@@ -189,6 +193,10 @@ const i18n = {
     text: 'Text',
     copy: 'Copy',
     download: 'Download',
+    downloading: 'Downloading…',
+    saveToFiles: 'Save to Files',
+    downloadFailed: 'Could not download the file. Try again.',
+    saveInSafari: 'Open this clip in Safari to download the file.',
     delete: 'Delete',
     copied: 'Copied!',
     copyFailed: 'Failed to copy',
@@ -1900,7 +1908,7 @@ function createClipElement(clip, boardId = currentBoardId) {
     const dlBtn = document.createElement('button');
     dlBtn.type = 'button';
     dlBtn.textContent = t('download');
-    dlBtn.addEventListener('click', () => downloadClip(clip));
+    setupDownloadButton(dlBtn, clip);
     actions.appendChild(dlBtn);
   }
 
@@ -2126,11 +2134,72 @@ async function copyClip(clip, btn) {
   }
 }
 
-function downloadClip(clip) {
-  const a = document.createElement('a');
-  a.href = clip.fileUrl || clip.imageUrl;
-  a.download = clip.originalName || clip.filename || 'file';
-  a.click();
+function isStandaloneIOS() {
+  if (navigator.standalone) return true;
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent)
+    || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  return ios && window.matchMedia('(display-mode: standalone)').matches;
+}
+
+function setupDownloadButton(button, clip) {
+  const url = clip.fileUrl || clip.imageUrl;
+  const name = clip.originalName || clip.filename || 'file';
+  if (!isStandaloneIOS()) {
+    button.addEventListener('click', () => {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = name;
+      a.click();
+    });
+    return;
+  }
+
+  // Home Screen apps on iOS may preview a download link inside the app.
+  let preparedFile;
+  let releaseTimer;
+  button.addEventListener('click', async () => {
+    if (!navigator.share || !navigator.canShare) {
+      showToast(t('saveInSafari'));
+      return;
+    }
+
+    clearTimeout(releaseTimer);
+    const retry = Boolean(preparedFile);
+    let file = preparedFile;
+    preparedFile = null;
+    button.disabled = true;
+    try {
+      if (!file) {
+        button.textContent = t('downloading');
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(response.statusText);
+        const blob = await response.blob();
+        file = new File([blob], name, { type: blob.type || clip.mimeType });
+      }
+
+      const data = { files: [file] };
+      if (!navigator.canShare(data)) {
+        showToast(t('saveInSafari'));
+        return;
+      }
+      await navigator.share(data);
+    } catch (error) {
+      if (error.name === 'AbortError') return;
+      if (file && !retry && error.name === 'NotAllowedError') {
+        // A slow fetch can outlive WebKit's user activation. Retry on a fresh tap.
+        preparedFile = file;
+        releaseTimer = setTimeout(() => {
+          preparedFile = null;
+          button.textContent = t('download');
+        }, 60000);
+      } else {
+        showToast(t(file ? 'saveInSafari' : 'downloadFailed'));
+      }
+    } finally {
+      button.disabled = false;
+      button.textContent = t(preparedFile ? 'saveToFiles' : 'download');
+    }
+  });
 }
 
 // --- Event handlers ---
