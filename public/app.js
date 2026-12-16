@@ -550,6 +550,7 @@ const connectionState = {
 };
 const DRAFTS_STORAGE_KEY = 'wklejka-drafts-v1';
 const uploadTasks = new Map();
+const activeDownloadButtons = new Map();
 let filePickerBoardId = null;
 
 function readDrafts() {
@@ -1905,11 +1906,8 @@ function createClipElement(clip, boardId = currentBoardId) {
   }
 
   if (clip.type === 'image' || clip.type === 'file') {
-    const dlBtn = document.createElement('button');
-    dlBtn.type = 'button';
-    dlBtn.textContent = t('download');
-    setupDownloadButton(dlBtn, clip);
-    actions.appendChild(dlBtn);
+    // Keep an in-flight download or prepared iOS retry alive across list rerenders.
+    actions.appendChild(activeDownloadButtons.get(clip.id) || createDownloadButton(clip));
   }
 
   const shareBtn = document.createElement('button');
@@ -2141,7 +2139,10 @@ function isStandaloneIOS() {
   return ios && window.matchMedia('(display-mode: standalone)').matches;
 }
 
-function setupDownloadButton(button, clip) {
+function createDownloadButton(clip) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = t('download');
   const url = clip.fileUrl || clip.imageUrl;
   const name = clip.originalName || clip.filename || 'file';
   if (!isStandaloneIOS()) {
@@ -2151,7 +2152,7 @@ function setupDownloadButton(button, clip) {
       a.download = name;
       a.click();
     });
-    return;
+    return button;
   }
 
   // Home Screen apps on iOS may preview a download link inside the app.
@@ -2163,6 +2164,7 @@ function setupDownloadButton(button, clip) {
       return;
     }
 
+    activeDownloadButtons.set(clip.id, button);
     clearTimeout(releaseTimer);
     const retry = Boolean(preparedFile);
     let file = preparedFile;
@@ -2190,16 +2192,19 @@ function setupDownloadButton(button, clip) {
         preparedFile = file;
         releaseTimer = setTimeout(() => {
           preparedFile = null;
+          activeDownloadButtons.delete(clip.id);
           button.textContent = t('download');
         }, 60000);
       } else {
         showToast(t(file ? 'saveInSafari' : 'downloadFailed'));
       }
     } finally {
+      if (!preparedFile) activeDownloadButtons.delete(clip.id);
       button.disabled = false;
       button.textContent = t(preparedFile ? 'saveToFiles' : 'download');
     }
   });
+  return button;
 }
 
 // --- Event handlers ---
